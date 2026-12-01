@@ -1,0 +1,62 @@
+name: ZAG Doctors check
+
+on:
+  schedule:
+    # Hourly, at :17 past the hour to avoid top-of-hour Actions load.
+    # GitHub cron can be delayed or dropped under load; this is not a
+    # precise clock.
+    - cron: '17 * * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Dry run (preview only, send nothing)'
+        required: false
+        default: '1'
+        type: choice
+        options:
+          - '1'
+          - '0'
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      TG_API_ID: ${{ secrets.TG_API_ID }}
+      TG_API_HASH: ${{ secrets.TG_API_HASH }}
+      TG_SESSION: ${{ secrets.TG_SESSION }}
+      BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+      # Dry run by default; flip to 0 only after reviewing a preview.
+      DRY_RUN: ${{ github.event.inputs.dry_run || '1' }}
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run checker
+        run: python main.py
+
+      - name: Upload preview (dry run)
+        if: env.DRY_RUN == '1'
+        uses: actions/upload-artifact@v4
+        with:
+          name: preview
+          path: preview.md
+
+      - name: Commit state back
+        if: env.DRY_RUN != '1'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add state.json
+          git diff --cached --quiet || git commit -m "Update bot state [skip ci]"
+          git push
