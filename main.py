@@ -2,7 +2,7 @@
 ZAG Doctors missing-content bot — hourly checker.
 
 READER: a separate Telegram user account, READ-ONLY in this code.
-  Telethon is used ONLY for iter_messages / get_entity. This script never
+  Pyrogram is used ONLY for get_chat_history. This script never
   calls send_message / edit / delete on the reader account.
 
 SENDER: a Bot API bot (BOT_TOKEN). It sends admin messages to the admin
@@ -13,6 +13,9 @@ SECRETS: TG_API_ID, TG_API_HASH, TG_SESSION, BOT_TOKEN come ONLY from
 environment variables (GitHub Secrets in Actions). They are never printed,
 never logged, and never written to any file. Any log line that could
 contain a token/session is masked before printing.
+TG_SESSION must be a **Pyrogram** session string (created with a
+Pyrogram login) — it is NOT interchangeable with a Telethon session
+string.
 
 DRY RUN: DRY_RUN=1 (the default) writes preview.md listing exactly what
 WOULD be sent, sends nothing, and does not mutate state.json.
@@ -23,6 +26,7 @@ It stores per-source last_seen_id and per-item status + request message id,
 so alerts and "done" replies are never repeated.
 """
 
+import asyncio
 import json
 import os
 import re
@@ -93,15 +97,48 @@ def save_state(state, dry_run):
         json.dump(state, f, ensure_ascii=False, indent=2)
 
 
+def resolve_chat_id(source):
+    """
+    Return what Pyrogram's get_chat_history accepts for a channel:
+    the @username if present, else the numeric channel id.
+
+    config.yaml stores private-channel ids in their bare form
+    (e.g. -4337871114, as seen in t.me/c/4337871114/<msg> links),
+    but Pyrogram needs the full -100-prefixed form
+    (-1004337871114), so bare ids are normalised here.
+    """
+    username = (source.get("username") or "").strip()
+    if username:
+        return username
+    channel_id = source.get("channel_id")
+    if channel_id is None:
+        return None
+    cid = int(channel_id)
+    if cid < 0 and not str(cid).startswith("-100"):
+        cid = int("-100" + str(abs(cid)))
+    return cid
+
+
 # ---------------------------------------------------------------------------
 # Message analysis — pure functions, unit-testable without Telegram.
+# They use Pyrogram Message attributes:
+#   .text / .caption, .entities / .caption_entities,
+#   .video / .audio / .voice / .document / .photo / .media,
+#   .forward_from_chat / .forward_from_message_id, .date, .id
 # ---------------------------------------------------------------------------
 
 def get_text(msg):
-    """Best text for a message: caption first, then text, then file name."""
+    """Best text for a message: text first, then caption, then file name."""
     text = getattr(msg, "text", None) or getattr(msg, "caption", None) or ""
-    if not text and getattr(msg, "file", None):
-        text = getattr(msg.file, "name", "") or ""
+    if not text:
+        for media in (
+            getattr(msg, "document", None),
+            getattr(msg, "video", None),
+            getattr(msg, "audio", None),
+        ):
+            if media is not None and getattr(media, "file_name", None):
+                text = media.file_name
+                break
     return text or ""
 
 
@@ -109,8 +146,10 @@ def get_links(msg):
     """All URLs found in the message text/caption (entities included)."""
     text = get_text(msg)
     links = list(dict.fromkeys(URL_RE.findall(text)))
-    # Telethon entities can carry URLs not visible in plain text.
-    for ent in getattr(msg, "entities", None) or []:
+    # Pyrogram entities can carry URLs not visible in plain text
+    # (text links in the message body or in the caption).
+    for ent in (getattr(msg, "entities", None) or []) + \
+               (getattr(msg, "caption_entities", None) or []):
         url = getattr(ent, "url", None)
         if url:
             links.append(url)
@@ -120,36 +159,35 @@ def get_links(msg):
 def extract_content_key(msg):
     """
     Stable identity for a piece of content, independent of caption.
-    Priority: YouTube ID > Forms/QuizBot link > forwarded origin >
-    document name+size > any other link > None (not matchable).
-    Returns (key, kind) or (None, None).
+    Links hidden behind text (entity URLs) are included in the search,
+    so a QuizBot/Forms link attached to words like "اضغط هنا" still
+    matches. Returns (key, kind) or (None, None).
     """
     text = get_text(msg)
-    m = YOUTUBE_RE.search(text)
+    # Search text plus every link (including entity URLs) so hidden
+    # text-links are matched too.
+    searchable = text + " " + " ".join(get_links(msg))
+    m = YOUTUBE_RE.search(searchable)
     if m:
         return f"youtube:{m.group(1)}", "youtube"
-    m = FORMS_RE.search(text)
+    m = FORMS_RE.search(searchable)
     if m:
         return f"forms:{m.group(0).rstrip('/')}", "forms"
-    m = QUIZBOT_RE.search(text)
+    m = QUIZBOT_RE.search(searchable)
     if m:
         return f"quizbot:{m.group(1)}", "quizbot"
 
-    fwd = getattr(msg, "fwd_from", None)
-    if fwd is not None:
-        ch = getattr(fwd, "from_id", None)
-        ch_id = getattr(ch, "channel_id", None) if ch is not None else None
-        fwd_id = getattr(fwd, "channel_post", None)
-        if ch_id and fwd_id:
+    fwd_chat = getattr(msg, "forward_from_chat", None)
+    fwd_id = getattr(msg, "forward_from_message_id", None)
+    if fwd_chat is not None and fwd_id:
+        ch_id = getattr(fwd_chat, "id", None)
+        if ch_id:
             return f"fwd:{ch_id}:{fwd_id}", "forward"
 
     doc = getattr(msg, "document", None)
     if doc is not None:
-        name = ""
-        size = getattr(doc, "size", None)
-        for attr in getattr(doc, "attributes", []) or []:
-            if getattr(attr, "file_name", None):
-                name = attr.file_name
+        name = getattr(doc, "file_name", "") or ""
+        size = getattr(doc, "file_size", None)
         if name:
             return f"doc:{name.lower()}:{size}", "document"
 
@@ -166,34 +204,33 @@ def classify(msg):
     """
     text = get_text(msg)
     links = get_links(msg)
+    searchable = text + " " + " ".join(links)
 
     # Quizzes first: a Forms / QuizBot link is a quiz even in a video post.
-    if FORMS_RE.search(text) or QUIZBOT_RE.search(text):
+    if FORMS_RE.search(searchable) or QUIZBOT_RE.search(searchable):
         return "quiz"
 
-    media = getattr(msg, "media", None)
     doc = getattr(msg, "document", None)
     if doc is not None:
         mime = getattr(doc, "mime_type", "") or ""
-        name = ""
-        for attr in getattr(doc, "attributes", []) or []:
-            if getattr(attr, "file_name", None):
-                name = attr.file_name
+        name = getattr(doc, "file_name", "") or ""
         if mime == "application/pdf" or name.lower().endswith(".pdf"):
             return "book"
         if mime.startswith("audio/") or name.lower().endswith((".mp3", ".m4a", ".ogg")):
             return "lecture"
         return "book" if name else "other"
 
-    if media is not None:
-        # video / voice / audio messages are lectures or recordings
-        cls = type(media).__name__.lower()
-        if any(k in cls for k in ("video", "voice", "audio", "document")):
-            return "lecture"
-        if "photo" in cls:
-            return "other"
+    # Video / voice / audio messages are lectures or recordings.
+    if getattr(msg, "video", None) is not None:
+        return "lecture"
+    if getattr(msg, "voice", None) is not None:
+        return "lecture"
+    if getattr(msg, "audio", None) is not None:
+        return "lecture"
+    if getattr(msg, "photo", None) is not None:
+        return "other"
 
-    if YOUTUBE_RE.search(text):
+    if YOUTUBE_RE.search(searchable):
         return "lecture"
     if links:
         return "other"
@@ -237,10 +274,8 @@ def item_name(msg, category):
         first = text.splitlines()[0].strip()
         return first[:120]
     doc = getattr(msg, "document", None)
-    if doc is not None:
-        for attr in getattr(doc, "attributes", []) or []:
-            if getattr(attr, "file_name", None):
-                return attr.file_name
+    if doc is not None and getattr(doc, "file_name", None):
+        return doc.file_name
     return {"lecture": "Lecture", "book": "Book", "quiz": "Quiz"}.get(category, "Item")
 
 
@@ -333,10 +368,25 @@ class BotSender:
 
 
 # ---------------------------------------------------------------------------
-# Main run.
+# Main run (async — Pyrogram's client is async).
 # ---------------------------------------------------------------------------
 
-def run():
+async def _read_history(client, entity, limit):
+    """Read a channel's history, newest first. Retries once after a
+    FloodWait (Pyrogram's FloodWait carries the wait in .value seconds);
+    on a second failure the caller gets the exception."""
+    from pyrogram.errors import FloodWait
+
+    try:
+        return [msg async for msg in client.get_chat_history(entity, limit=limit)]
+    except FloodWait as e:
+        wait = getattr(e, "value", 0) or 0
+        log(f"FloodWait on {entity}, sleeping {wait}s")
+        await asyncio.sleep(wait + 5)
+        return [msg async for msg in client.get_chat_history(entity, limit=limit)]
+
+
+async def run_async():
     dry_run = os.environ.get("DRY_RUN", "1") == "1"
     config = load_config()
     state = load_state()
@@ -345,11 +395,9 @@ def run():
         log("ERROR: BOT_TOKEN is not set.")
         return 1
 
-    # Telethon import is deferred so the pure functions stay importable
+    # Pyrogram import is deferred so the pure functions stay importable
     # without Telegram installed (for unit tests).
-    from telethon import TelegramClient
-    from telethon.sessions import StringSession
-    from telethon.errors import FloodWaitError
+    from pyrogram import Client
 
     api_id = int(os.environ["TG_API_ID"])
     api_hash = os.environ["TG_API_HASH"]
@@ -362,9 +410,14 @@ def run():
     )
     preview_lines.append("")
 
-    client = TelegramClient(StringSession(session), api_id, api_hash)
-    try:
-        client.start()  # read-only use only; no send/edit/delete calls here
+    # session_string = a Pyrogram session string for the separate reader
+    # account. The client is used read-only: only get_chat_history.
+    async with Client(
+        "zag-doctors-reader",
+        api_id=api_id,
+        api_hash=api_hash,
+        session_string=session,
+    ) as client:
         for folder in config.get("folders", []):
             folder_name = folder["name"]
             destinations = folder.get("destinations", {})
@@ -375,18 +428,17 @@ def run():
             dest_keys = {}
             for subject, dest in destinations.items():
                 keys = set()
+                entity = resolve_chat_id(dest)
+                if not entity:
+                    log(f"WARNING: destination {subject} has no username/channel_id")
+                    continue
                 try:
-                    entity = dest.get("username") or dest.get("channel_id")
-                    for msg in client.iter_messages(entity, limit=500):
+                    for msg in await _read_history(client, entity, limit=500):
                         if is_transient(msg):
                             continue
                         key, _ = extract_content_key(msg)
                         if key:
                             keys.add(key)
-                except FloodWaitError as e:
-                    log(f"FloodWait on destination {subject}, sleeping {e.seconds}s")
-                    time.sleep(e.seconds + 5)
-                    continue
                 except Exception as e:
                     log(f"WARNING: could not read destination {subject}: {e}")
                 dest_keys[subject] = keys
@@ -396,7 +448,6 @@ def run():
 
             for doctor in folder.get("sources", []):
                 subject = doctor["subject"]
-                dest_subject = "exams" if subject == "exams" else subject
                 # Quizzes always compare against the exams channel; the
                 # destination set used for matching is per item category.
                 dest_for = {
@@ -405,7 +456,7 @@ def run():
                     "quiz": dest_keys.get("exams", set()),
                     "other": dest_keys.get(subject, set()),
                 }
-                entity = doctor.get("username") or doctor.get("channel_id")
+                entity = resolve_chat_id(doctor)
                 if not entity:
                     log(f"SKIP source {doctor['name']}: no username/channel_id")
                     continue
@@ -416,15 +467,7 @@ def run():
                 missing, found = [], []
 
                 try:
-                    messages = list(client.iter_messages(entity, limit=300))
-                except FloodWaitError as e:
-                    log(f"FloodWait on {doctor['name']}, sleeping {e.seconds}s")
-                    time.sleep(e.seconds + 5)
-                    try:
-                        messages = list(client.iter_messages(entity, limit=300))
-                    except Exception as e2:
-                        log(f"ERROR reading {doctor['name']}: {e2}")
-                        continue
+                    messages = await _read_history(client, entity, limit=300)
                 except Exception as e:
                     log(f"ERROR reading {doctor['name']}: {e}")
                     continue
@@ -536,8 +579,6 @@ def run():
                             }
                 if not dry_run:
                     state["sources"][source_key] = new_last_seen
-    finally:
-        client.disconnect()
 
     if dry_run:
         PREVIEW_PATH.write_text("\n".join(preview_lines), encoding="utf-8")
@@ -545,6 +586,10 @@ def run():
     save_state(state, dry_run)
     log("Run complete.")
     return 0
+
+
+def run():
+    return asyncio.run(run_async())
 
 
 if __name__ == "__main__":

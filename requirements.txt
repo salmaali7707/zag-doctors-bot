@@ -1,3 +1,4 @@
-telethon>=1.36
+pyrogram>=2.0
+tgcrypto>=1.2
 pyyaml>=6.0
 requests>=2.31
