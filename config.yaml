@@ -1,0 +1,129 @@
+# ZAG Doctors bot — channel configuration
+#
+# One entry per folder. Add a new folder (e.g. Zag Doctors 57) by copying
+# a folder block and filling in its channels. The bot reads every folder
+# on every run.
+#
+# NO SECRETS in this file. Bot token / Telegram API id, hash and session
+# come only from GitHub Secrets (see README.md).
+#
+# responsible_admin: Telegram username of the admin responsible for that
+# doctor, WITHOUT the @. Leave empty ("") if not decided yet — the bot
+# then sends the alert without a mention and never guesses a username.
+#
+# channel_id: numeric Telegram channel id (negative, e.g. -4337871114).
+# Where a channel is public, username is enough and channel_id may be
+# omitted. Where only a name is given below, fill in the username or
+# channel_id before enabling that source — the bot skips sources with
+# neither.
+
+folders:
+  - name: "Zag Doctors 59"
+    since: "2026-11-09"   # only content posted after this date is checked
+    admin_group_chat_id: null  # TODO: fill in the "ZAGers 59 Admins" group chat id
+    destinations:
+      anatomy:
+        username: "ZAG59_Anatomy"      # Anatomy || ZAG Doctors 59
+      histology:
+        username: "ZAG59_Histo"       # Histology || ZAG Doctors 59
+      physiology:
+        username: "ZAG59_physio"      # Physiology || ZAG Doctors 59
+      biochemistry:
+        username: ""  # TODO: Biochemistry || ZAG Doctors 59 handle
+      practical:
+        username: "ZAG59_practical"   # Practical || ZAG Doctors 59
+      pp:
+        username: ""  # TODO: PP || ZAG Doctors 59 handle
+      exams:
+        username: "zagexam59"         # Exam || ZAG Doctors 59
+    sources:
+      # --- Anatomy ---
+      - name: "Dr Eslam Gamal"
+        subject: anatomy
+        username: "dr_eslam_gamall"
+        responsible_admin: ""
+      - name: "Dr Wagih El-Husseiny"
+        subject: anatomy
+        username: "drwagihelhuseiny_2"
+        responsible_admin: ""
+      - name: "Dr El Azouni"
+        subject: anatomy
+        username: "drelazony59"
+        responsible_admin: ""
+      - name: "Dr Amr Mosafer"
+        subject: anatomy
+        username: "dramrmosafer2027"
+        responsible_admin: ""
+      - name: "Dr Mahmood Hisham"
+        subject: anatomy
+        username: ""  # private channel, no public @username — fill in channel_id
+        responsible_admin: ""
+      - name: "Dr Hamada"
+        subject: anatomy
+        username: ""  # TODO: fill in username or channel_id
+        responsible_admin: ""
+      - name: "Dr Basel Hagag"
+        subject: anatomy
+        username: "AnatomyWithBasel"
+        responsible_admin: ""
+      - name: "Dr Hossam Seliem"
+        subject: anatomy
+        username: ""  # this is a group, not a channel — fill in only if it becomes a channel
+        responsible_admin: ""
+      # --- Physiology ---
+      - name: "Dr Nageeb El Hussieny"
+        subject: physiology
+        username: ""  # private channel
+        channel_id: -3726763731
+        responsible_admin: ""
+      - name: "Dr Abdullah El-Samahy"
+        subject: physiology
+        username: "Dr_elsamahy_data59"
+        responsible_admin: ""
+      # --- Histology ---
+      - name: "Dr Ammar"
+        subject: histology
+        username: "Dr_Ammar59"
+        responsible_admin: ""
+      - name: "Dr Zahran"
+        subject: histology
+        username: ""  # private channel
+        channel_id: -4471526263
+        responsible_admin: ""
+      - name: "Dr Basel Sharif"
+        subject: histology
+        username: ""  # private channel
+        channel_id: -4337871114
+        responsible_admin: ""
+      - name: "Dr Mahmoud El-Husseiny"
+        subject: histology
+        username: ""  # private channel
+        channel_id: -4334021399
+        responsible_admin: ""
+      - name: "Dr M. Alaa"
+        subject: histology
+        username: ""  # TODO: fill in username or channel_id
+        responsible_admin: ""
+      - name: "Dr Ahmed Elseheity"
+        subject: histology
+        username: ""  # TODO: fill in username or channel_id
+        responsible_admin: ""
+      - name: "Dr Youssef Saber"
+        subject: histology
+        username: ""  # TODO: fill in username or channel_id
+        responsible_admin: ""
+
+  # --- Template for a future folder (e.g. Zag Doctors 57) ---
+  # Copy this block, remove the leading '#' on each line, and fill it in.
+  # - name: "Zag Doctors 57"
+  #   since: "2026-11-09"
+  #   admin_group_chat_id: null  # TODO: group chat id for batch 57 admins
+  #   destinations:
+  #     anatomy: { username: "" }
+  #     histology: { username: "" }
+  #     physiology: { username: "" }
+  #     biochemistry: { username: "" }
+  #     practical: { username: "" }
+  #     pp: { username: "" }
+  #     exams: { username: "" }
+  #   sources: []
